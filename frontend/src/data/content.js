@@ -115,7 +115,7 @@ export const COMPANY = {
 };
 
 export const TERMS = [
-  { h: "Effective Date: 1st May 2026" },
+  { h: "Effective Date: 8th December 2026" },
   {
     h: "1. Eligibility",
     p: "You must be at least 18 years old to use Echo by Primal Origins. By creating an account, you represent that you have never been convicted of a felony or a sex crime.",
@@ -146,7 +146,11 @@ export const TERMS = [
     ],
   },
   {
-    h: "6. Limitation of Liability & Governing Law",
+    h: "6. Account Deletion",
+    p: "You may delete your account at any time through the in-app settings. Deleting your account immediately and permanently removes your profile, matches, messages, and associated account data from our active systems, with no post-deletion retention period.",
+  },
+  {
+    h: "7. Limitation of Liability & Governing Law",
     li: [
       "Liability: To the maximum extent permitted by Australian law, Echo by Primal Origins is not liable for any damages (physical, emotional, or financial) arising from your use of the app or offline meetings.",
       "Governing Law: These terms are governed by the laws of Victoria, Australia.",
@@ -155,7 +159,7 @@ export const TERMS = [
 ];
 
 export const PRIVACY = [
-  { h: "Effective Date: 1st May 2026" },
+  { h: "Effective Date: 8th December 2026" },
   {
     h: "1. Data We Collect",
     li: [
@@ -163,16 +167,18 @@ export const PRIVACY = [
       "Identity Verification: Biometric face matching and government-grade ID data processed via Didit.",
       "Calculated Resonance: Proprietary logic using your data to identify synergy between users.",
       "Referral Data: We track unique referral links and counts to manage waitlist rewards (Professional/Elite tiers).",
+      "Device & Notification Tokens: Push notification tokens if you opt in to notifications on iOS or Android.",
     ],
   },
   {
     h: "2. Data Storage & Processing",
-    p: "Your data is stored and managed using Base44. This infrastructure ensures your profile and resonance data remain secure and accessible only for the purposes of operating the Echo platform.",
+    p: "Echo is a native iOS and Android application backed by Google Cloud infrastructure (including Google Cloud Firestore). Your profile, match, and resonance data are stored securely and accessed only for the purposes of operating the Echo platform.",
   },
   {
     h: "3. Third-Party Service Providers",
     p: "We share specific data with trusted partners only to provide our services:",
     li: [
+      "Google Cloud: For secure cloud database hosting and backend infrastructure.",
       "Didit: For secure biometric identity verification.",
       "Amazon SES: For sending transactional emails and system notifications.",
       "App Stores: Apple and Google handle all payment processing; we do not see or store your credit card details.",
@@ -184,10 +190,10 @@ export const PRIVACY = [
   },
   {
     h: "5. Data Retention & Deletion",
-    p: "We keep your data as long as your account is active. You can delete your account at any time in the app settings. Once deleted:",
+    p: "We keep your data only as long as your account is active. You can delete your account at any time in the app settings. Once deleted:",
     li: [
-      "Your profile is hidden immediately.",
-      "Your data is permanently purged from Base44 systems after 30 days.",
+      "Your profile is removed immediately.",
+      "Your account data, swipes, matches, and messages are immediately and permanently purged from our active databases, with no post-deletion retention period—barring any information we are legally required to retain for regulatory or safety compliance.",
     ],
   },
   {
