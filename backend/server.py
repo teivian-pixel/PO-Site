@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, BackgroundTasks
+from fastapi import FastAPI, APIRouter, HTTPException, BackgroundTasks, Header
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -62,6 +62,7 @@ CONTACT_NOTIFY_EMAIL = os.environ.get('CONTACT_NOTIFY_EMAIL', '').strip()
 WAITLIST_NOTIFY_EMAIL = os.environ.get('WAITLIST_NOTIFY_EMAIL', '').strip() or CONTACT_NOTIFY_EMAIL
 SITE_URL = (os.environ.get('SITE_URL', 'https://primal-origins.com').strip() or 'https://primal-origins.com').rstrip('/')
 TURNSTILE_SECRET_KEY = os.environ.get('TURNSTILE_SECRET_KEY', '').strip()
+ADMIN_TEST_KEY = os.environ.get('ADMIN_TEST_KEY', '').strip()
 
 if not WEBHOOK_URL:
     logger.warning("GOOGLE_SHEET_WEBHOOK_URL is not set. Signups will not sync to Google Sheets.")
@@ -552,6 +553,31 @@ async def contact(input: ContactCreate):
             logger.error(f"Contact notification email failed: {e}")
 
     return {"success": True, "id": doc["id"], "email_sent": email_sent}
+
+
+@api_router.post("/admin/send-test-emails")
+async def send_test_emails(
+    email: EmailStr = "teivian@gmail.com",
+    name: str = "Teivian",
+    x_admin_key: Optional[str] = Header(default=None),
+):
+    if not ADMIN_TEST_KEY or not x_admin_key or not secrets.compare_digest(x_admin_key, ADMIN_TEST_KEY):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    test_doc = {
+        "name": name,
+        "email": str(email),
+        "referral_code": "ECHO-TEI-TEST01",
+    }
+    w_ok, w_id = await send_waitlist_welcome_email(test_doc)
+    p_ok, p_id = await send_milestone_email(test_doc, "professional")
+    e_ok, e_id = await send_milestone_email(test_doc, "elite")
+    return {
+        "to": str(email),
+        "welcome": {"sent": w_ok, "id": w_id},
+        "professional": {"sent": p_ok, "id": p_id},
+        "elite": {"sent": e_ok, "id": e_id},
+    }
 
 
 app.include_router(api_router)
