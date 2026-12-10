@@ -11,7 +11,8 @@ import {
 } from "@/components/ui/select";
 import { COMPANY } from "@/data/content";
 
-const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+const BACKEND_URL = (process.env.REACT_APP_BACKEND_URL || "").replace(/\/+$/, "");
+const API = `${BACKEND_URL}/api`;
 const TURNSTILE_SITE_KEY = process.env.REACT_APP_TURNSTILE_SITE_KEY;
 
 const TOPICS = [

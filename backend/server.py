@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException
+from fastapi import FastAPI, APIRouter, HTTPException, BackgroundTasks
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -17,22 +17,58 @@ from email_utils import send_email
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
-
-WEBHOOK_URL = os.environ.get('GOOGLE_SHEET_WEBHOOK_URL', '').strip()
-CONTACT_NOTIFY_EMAIL = os.environ.get('CONTACT_NOTIFY_EMAIL', '').strip()
-TURNSTILE_SECRET_KEY = os.environ.get('TURNSTILE_SECRET_KEY', '').strip()
-
-app = FastAPI()
-api_router = APIRouter(prefix="/api")
-
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+mongo_url = os.environ.get('MONGO_URL', '').strip()
+db_name = os.environ.get('DB_NAME', 'primal_origins').strip()
+
+client: Optional[AsyncIOMotorClient] = None
+db = None
+
+
+def get_db():
+    global client, db
+    if db is not None:
+        return db
+    if not mongo_url:
+        logger.warning("MONGO_URL is not set.")
+        return None
+    try:
+        client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000)
+        db = client[db_name]
+        logger.info("MongoDB client connected successfully.")
+        return db
+    except Exception as e:
+        logger.error(f"MongoDB connection initialization failed: {e}")
+        return None
+
+
+# Attempt initial connection, but never crash the server at startup if cluster is paused/resuming
+if mongo_url:
+    try:
+        get_db()
+    except Exception as e:
+        logger.warning(f"Initial MongoDB connection attempt deferred (cluster may be resuming): {e}")
+else:
+    logger.warning("MONGO_URL environment variable is NOT set.")
+
+WEBHOOK_URL = os.environ.get('GOOGLE_SHEET_WEBHOOK_URL', '').strip()
+CONTACT_NOTIFY_EMAIL = os.environ.get('CONTACT_NOTIFY_EMAIL', '').strip()
+WAITLIST_NOTIFY_EMAIL = os.environ.get('WAITLIST_NOTIFY_EMAIL', '').strip() or CONTACT_NOTIFY_EMAIL
+SITE_URL = (os.environ.get('SITE_URL', 'https://primal-origins.com').strip() or 'https://primal-origins.com').rstrip('/')
+TURNSTILE_SECRET_KEY = os.environ.get('TURNSTILE_SECRET_KEY', '').strip()
+
+if not WEBHOOK_URL:
+    logger.warning("GOOGLE_SHEET_WEBHOOK_URL is not set. Signups will not sync to Google Sheets.")
+if not TURNSTILE_SECRET_KEY:
+    logger.info("TURNSTILE_SECRET_KEY is not set. Turnstile verification will be skipped.")
+
+app = FastAPI(title="Primal Origins API")
+api_router = APIRouter(prefix="/api")
 
 
 # ---------- Models ----------
@@ -51,6 +87,7 @@ class ClaimResponse(BaseModel):
     referral_code: str
     referred_by: Optional[str] = None
     created_at: str
+    email_sent: Optional[bool] = None
 
 
 class ContactCreate(BaseModel):
@@ -73,6 +110,7 @@ async def verify_turnstile(token: str) -> bool:
         # Not configured yet; don't block signups, just skip the check.
         return True
     if not token:
+        logger.warning("Turnstile token missing in request while TURNSTILE_SECRET_KEY is active.")
         return False
     try:
         def _post():
@@ -82,38 +120,141 @@ async def verify_turnstile(token: str) -> bool:
                 timeout=10,
             )
         resp = await asyncio.to_thread(_post)
-        return bool(resp.json().get("success"))
+        res_data = resp.json()
+        success = bool(res_data.get("success"))
+        if not success:
+            logger.warning(f"Turnstile verification rejected: {res_data}")
+        return success
     except Exception as e:
-        logger.error(f"Turnstile verification failed: {e}")
+        logger.error(f"Turnstile verification network error: {e}")
         return False
 
 
 async def forward_to_webhook(payload: dict):
     if not WEBHOOK_URL:
-        logger.info("No webhook configured; skipping forward.")
+        logger.warning("No GOOGLE_SHEET_WEBHOOK_URL configured; skipping Google Sheet forward.")
         return
     try:
         def _post():
             return requests.post(WEBHOOK_URL, json=payload, timeout=10)
         resp = await asyncio.to_thread(_post)
-        logger.info(f"Webhook forward status: {resp.status_code}")
+        logger.info(f"Google Sheet webhook forward status: {resp.status_code}")
+        if resp.status_code >= 400:
+            logger.error(f"Google Sheet webhook returned error ({resp.status_code}): {resp.text}")
     except Exception as e:
-        logger.error(f"Webhook forward failed: {e}")
+        logger.error(f"Google Sheet webhook forward failed: {e}")
+
+
+async def send_waitlist_welcome_email(doc: dict) -> tuple[bool, Optional[str]]:
+    first_name = (doc.get("name") or "there").split()[0]
+    referral_code = doc["referral_code"]
+    invite_link = f"{SITE_URL}/echo?ref={referral_code}#joinbeta"
+    subject = "You're on the Echo Early Access waitlist"
+    html = (
+        '<table role="presentation" width="100%" style="max-width:600px;margin:0 auto;background:#09090b;color:#f4f4f5;border-radius:12px;border:1px solid #27272a">'
+        '<tr><td style="padding:32px 28px;font-family:Arial,sans-serif">'
+        '<p style="margin:0 0 8px;font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:#00e5ff">Echo by Primal Origins</p>'
+        f'<h2 style="margin:0 0 16px;font-size:24px;color:#ffffff">Welcome to Early Access, {escape(first_name)}.</h2>'
+        '<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+        'Your spot on the Echo waitlist is confirmed. We\'ll notify you as soon as your cohort opens.'
+        '</p>'
+        '<div style="background:#18181b;border:1px solid #27272a;border-radius:8px;padding:18px;margin:20px 0">'
+        '<p style="margin:0 0 6px;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:#a1a1aa">Your Personal Referral Code</p>'
+        f'<p style="margin:0 0 14px;font-family:monospace;font-size:20px;font-weight:bold;letter-spacing:0.08em;color:#00e5ff">{escape(referral_code)}</p>'
+        '<p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#a1a1aa">'
+        'Share your personal invite link to move up the waitlist and unlock founder perks:'
+        '</p>'
+        f'<p style="margin:0 0 16px;font-size:13px;word-break:break-all"><a href="{escape(invite_link)}" style="color:#00e5ff;text-decoration:underline">{escape(invite_link)}</a></p>'
+        f'<a href="{escape(invite_link)}" style="display:inline-block;background:#00e5ff;color:#000000;font-weight:bold;font-size:14px;padding:12px 22px;border-radius:6px;text-decoration:none">Share Your Invite Link</a>'
+        '</div>'
+        '<p style="margin:24px 0 0;font-size:12px;line-height:1.5;color:#71717a">'
+        'Sent by Primal Origins. We never ask for your password or card details by email.'
+        '</p>'
+        '</td></tr></table>'
+    )
+    try:
+        message_id = await send_email(
+            to=doc["email"],
+            subject=subject,
+            html=html,
+        )
+        if message_id:
+            logger.info(f"Waitlist welcome email sent to {doc['email']} (id={message_id})")
+            return True, message_id
+        return False, None
+    except Exception as e:
+        logger.error(f"Waitlist welcome email failed for {doc['email']}: {e}")
+        return False, None
+
+
+async def notify_team_waitlist_signup(doc: dict, msg_id: Optional[str] = None):
+    if not WAITLIST_NOTIFY_EMAIL:
+        return
+    subject = f"New Echo waitlist signup: {doc['name']}"
+    email_status = f"Sent (Resend ID: {escape(msg_id)})" if msg_id else "Sent"
+    html = (
+        '<table role="presentation" width="100%" style="max-width:600px">'
+        '<tr><td style="padding:24px;font-family:Arial,sans-serif;color:#1c1917">'
+        '<h2 style="margin:0 0 12px;font-size:18px">New Echo Waitlist Signup</h2>'
+        f'<p style="margin:6px 0"><strong>Name:</strong> {escape(doc["name"])}</p>'
+        f'<p style="margin:6px 0"><strong>Email:</strong> {escape(doc["email"])}</p>'
+        f'<p style="margin:6px 0"><strong>Referral Code:</strong> {escape(doc["referral_code"])}</p>'
+        f'<p style="margin:6px 0"><strong>Referred By:</strong> {escape(doc.get("referred_by") or "None")}</p>'
+        f'<p style="margin:6px 0"><strong>Welcome Email:</strong> {email_status}</p>'
+        '</td></tr></table>'
+    )
+    try:
+        await send_email(to=WAITLIST_NOTIFY_EMAIL, subject=subject, html=html)
+    except Exception as e:
+        logger.error(f"Waitlist team notification failed: {e}")
 
 
 # ---------- Routes ----------
-@api_router.get("/")
+@app.get("/")
 async def root():
+    return {"status": "ok", "service": "Primal Origins API"}
+
+
+@app.get("/health")
+async def health():
+    return {"status": "healthy"}
+
+
+@api_router.get("/")
+async def api_root():
     return {"message": "Primal Origins API"}
 
 
 @api_router.post("/claim-spot", response_model=ClaimResponse)
-async def claim_spot(input: ClaimCreate):
+async def claim_spot(input: ClaimCreate, background_tasks: BackgroundTasks):
     if not await verify_turnstile(input.turnstile_token):
         raise HTTPException(status_code=400, detail="Verification failed. Please try again.")
 
-    existing = await db.beta_signups.find_one({"email": input.email.lower()})
+    database = get_db()
+    existing = None
+    if database is not None:
+        try:
+            existing = await database.beta_signups.find_one({"email": input.email.lower()})
+        except Exception as e:
+            logger.warning(f"Could not check existing signups in MongoDB: {e}")
+
     if existing:
+        email_sent = bool(existing.get("welcome_email_sent"))
+        if not email_sent:
+            email_sent, msg_id = await send_waitlist_welcome_email(existing)
+            if email_sent:
+                if database is not None:
+                    try:
+                        await database.beta_signups.update_one(
+                            {"id": existing["id"]},
+                            {"$set": {"welcome_email_sent": True, "welcome_email_id": msg_id}},
+                        )
+                    except Exception as e:
+                        logger.warning(f"Failed to update welcome_email_sent in MongoDB: {e}")
+                if WAITLIST_NOTIFY_EMAIL:
+                    background_tasks.add_task(notify_team_waitlist_signup, existing, msg_id)
+        else:
+            logger.info(f"Email '{input.email}' already registered and welcomed; returning existing referral code.")
         return ClaimResponse(
             id=existing["id"],
             name=existing["name"],
@@ -121,18 +262,31 @@ async def claim_spot(input: ClaimCreate):
             referral_code=existing["referral_code"],
             referred_by=existing.get("referred_by"),
             created_at=existing["created_at"],
+            email_sent=email_sent,
         )
 
     referred_by = None
     if input.referral_code:
-        ref = await db.beta_signups.find_one({"referral_code": input.referral_code.strip().upper()})
-        referred_by = ref["referral_code"] if ref else input.referral_code.strip().upper()
+        if database is not None:
+            try:
+                ref = await database.beta_signups.find_one({"referral_code": input.referral_code.strip().upper()})
+                referred_by = ref["referral_code"] if ref else input.referral_code.strip().upper()
+            except Exception as e:
+                logger.warning(f"Could not validate referral code in MongoDB: {e}")
+                referred_by = input.referral_code.strip().upper()
+        else:
+            referred_by = input.referral_code.strip().upper()
 
     # ensure unique code
-    for _ in range(5):
-        code = generate_referral_code(input.name)
-        if not await db.beta_signups.find_one({"referral_code": code}):
-            break
+    code = generate_referral_code(input.name)
+    if database is not None:
+        for _ in range(5):
+            try:
+                if not await database.beta_signups.find_one({"referral_code": code}):
+                    break
+                code = generate_referral_code(input.name)
+            except Exception:
+                break
 
     now = datetime.now(timezone.utc).isoformat()
     doc = {
@@ -142,25 +296,63 @@ async def claim_spot(input: ClaimCreate):
         "referral_code": code,
         "referred_by": referred_by,
         "created_at": now,
+        "welcome_email_sent": False,
+        "welcome_email_id": None,
     }
-    await db.beta_signups.insert_one(doc)
+    if database is not None:
+        try:
+            await database.beta_signups.insert_one(doc)
+        except Exception as e:
+            logger.error(f"Failed to persist signup into MongoDB: {e}")
+    else:
+        logger.warning("MongoDB unavailable; signup not saved to DB, but sending email and forwarding.")
 
-    await forward_to_webhook({
-        "type": "beta_signup",
-        "full_name": doc["name"],
-        "referred_by": (doc["referred_by"] or ""),
-        "email": doc["email"],
-        "date": now,
-        "referral_code": doc["referral_code"],
-    })
+    # Send waitlist welcome email directly via Resend (reliable, instant)
+    email_sent, msg_id = await send_waitlist_welcome_email(doc)
+    if email_sent and database is not None:
+        try:
+            await database.beta_signups.update_one(
+                {"id": doc["id"]},
+                {"$set": {"welcome_email_sent": True, "welcome_email_id": msg_id}},
+            )
+        except Exception as e:
+            logger.warning(f"Failed to update welcome_email_sent in MongoDB: {e}")
 
-    return ClaimResponse(**{k: doc[k] for k in ["id", "name", "email", "referral_code", "referred_by", "created_at"]})
+    # Run team notification (once welcome email is sent) & Google Sheet backup in the background
+    if email_sent and WAITLIST_NOTIFY_EMAIL:
+        background_tasks.add_task(notify_team_waitlist_signup, doc, msg_id)
+    if WEBHOOK_URL:
+        background_tasks.add_task(forward_to_webhook, {
+            "type": "beta_signup",
+            "full_name": doc["name"],
+            "referred_by": (doc["referred_by"] or ""),
+            "email": doc["email"],
+            "date": now,
+            "referral_code": doc["referral_code"],
+        })
+
+    return ClaimResponse(
+        id=doc["id"],
+        name=doc["name"],
+        email=doc["email"],
+        referral_code=doc["referral_code"],
+        referred_by=doc["referred_by"],
+        created_at=doc["created_at"],
+        email_sent=email_sent,
+    )
 
 
 @api_router.get("/referral/{code}")
 async def validate_referral(code: str):
-    ref = await db.beta_signups.find_one({"referral_code": code.strip().upper()})
-    return {"valid": bool(ref), "code": code.strip().upper()}
+    database = get_db()
+    if database is None:
+        return {"valid": True, "code": code.strip().upper()}
+    try:
+        ref = await database.beta_signups.find_one({"referral_code": code.strip().upper()})
+        return {"valid": bool(ref), "code": code.strip().upper()}
+    except Exception as e:
+        logger.warning(f"Referral validation DB query failed: {e}")
+        return {"valid": True, "code": code.strip().upper()}
 
 
 @api_router.post("/contact")
@@ -168,6 +360,7 @@ async def contact(input: ContactCreate):
     if not await verify_turnstile(input.turnstile_token):
         raise HTTPException(status_code=400, detail="Verification failed. Please try again.")
 
+    database = get_db()
     now = datetime.now(timezone.utc).isoformat()
     doc = {
         "id": secrets.token_hex(8),
@@ -177,7 +370,13 @@ async def contact(input: ContactCreate):
         "message": input.message.strip(),
         "created_at": now,
     }
-    await db.contact_messages.insert_one(doc)
+    if database is not None:
+        try:
+            await database.contact_messages.insert_one(doc)
+        except Exception as e:
+            logger.error(f"Failed to persist contact message to MongoDB: {e}")
+    else:
+        logger.warning("MongoDB unavailable; contact message not saved to DB.")
 
     email_sent = False
     if CONTACT_NOTIFY_EMAIL:
@@ -222,4 +421,11 @@ app.add_middleware(
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    client.close()
+    if client:
+        client.close()
+
+
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run("server:app", host="0.0.0.0", port=port, reload=False)

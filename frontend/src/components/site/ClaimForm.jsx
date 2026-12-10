@@ -4,7 +4,8 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Loader2, ShieldCheck, Check, MailCheck } from "lucide-react";
 import { toast } from "sonner";
 
-const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+const BACKEND_URL = (process.env.REACT_APP_BACKEND_URL || "").replace(/\/+$/, "");
+const API = `${BACKEND_URL}/api`;
 const TURNSTILE_SITE_KEY = process.env.REACT_APP_TURNSTILE_SITE_KEY;
 
 export const ClaimForm = () => {

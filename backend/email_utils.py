@@ -12,12 +12,12 @@ load_dotenv(Path(__file__).parent / '.env')
 
 logger = logging.getLogger(__name__)
 
-RESEND_API_KEY = os.environ["RESEND_API_KEY"]
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "").strip()
 # e.g. "Primal Origins <hello@primalorigins.com>" - the address must be on a domain
 # you've verified in Resend. Use "onboarding@resend.dev" for testing before your
 # domain is verified.
-EMAIL_FROM = os.environ["EMAIL_FROM"]
-EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO")
+EMAIL_FROM = os.environ.get("EMAIL_FROM", "").strip()
+EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO", "").strip()
 
 _SHORTENERS = ("bit.ly", "tinyurl.com", "t.co", "is.gd", "cutt.ly", "goo.gl", "rebrand.ly")
 _CRED_ASK = ("reply with your password", "reply with the code", "send your password", "cvv",
@@ -93,14 +93,21 @@ def _assert_safe_email(subject: str, html: str) -> None:
 
 
 async def send_email(*, to: str, subject: str, html: str, reply_to: str | None = None) -> str | None:
+    api_key = RESEND_API_KEY or os.environ.get("RESEND_API_KEY", "").strip()
+    from_email = EMAIL_FROM or os.environ.get("EMAIL_FROM", "").strip()
+    reply_email = reply_to or EMAIL_REPLY_TO or os.environ.get("EMAIL_REPLY_TO", "").strip()
+    if not api_key or not from_email:
+        logger.warning("RESEND_API_KEY or EMAIL_FROM not configured; skipping email dispatch.")
+        return None
+
     _assert_safe_email(subject, html)
-    payload = {"from": EMAIL_FROM, "to": [to], "subject": subject, "html": html}
-    if reply_to or EMAIL_REPLY_TO:
-        payload["reply_to"] = reply_to or EMAIL_REPLY_TO
+    payload = {"from": from_email, "to": [to], "subject": subject, "html": html}
+    if reply_email:
+        payload["reply_to"] = reply_email
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(
             "https://api.resend.com/emails",
-            headers={"Authorization": f"Bearer {RESEND_API_KEY}"},
+            headers={"Authorization": f"Bearer {api_key}"},
             json=payload,
         )
     resp.raise_for_status()
