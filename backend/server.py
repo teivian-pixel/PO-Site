@@ -88,6 +88,7 @@ class ClaimResponse(BaseModel):
     email: EmailStr
     referral_code: str
     referred_by: Optional[str] = None
+    wave: Optional[str] = None
     created_at: str
     email_sent: Optional[bool] = None
 
@@ -147,33 +148,91 @@ async def forward_to_webhook(payload: dict):
         logger.error(f"Google Sheet webhook forward failed: {e}")
 
 
+WAVE_1_LIMIT = 1000
+WAVE_2_LIMIT = 5000
+
+
+def determine_wave(existing_count: int) -> str:
+    if existing_count < WAVE_1_LIMIT:
+        return "wave_1"
+    if existing_count < WAVE_2_LIMIT:
+        return "wave_2"
+    return "wave_3"
+
+
 async def send_waitlist_welcome_email(doc: dict) -> tuple[bool, Optional[str]]:
     first_name = (doc.get("name") or "there").split()[0]
     referral_code = doc["referral_code"]
     invite_link = f"{SITE_URL}/echo?ref={referral_code}#joinbeta"
-    subject = "You're in Wave 1: Welcome to Echo Early Access"
+    wave = doc.get("wave") or "wave_1"
+
+    wave_copy = {
+        "wave_1": {
+            "subject": "You're in Wave 1: Welcome to Echo Early Access",
+            "heading": f"Welcome to Wave 1, {escape(first_name)}.",
+            "body_html": (
+                '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+                'Your spot on the Echo Early Access waitlist is confirmed.'
+                '</p>'
+                '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+                'Unlike Tinder, Hinge, and Bumble&mdash;which profit from endless swiping&mdash;Echo is built for genuine compatibility and 100% ID-verified accountability. '
+                'To keep local match quality high from day one, we are opening access in <strong>Rolling Waves</strong>, starting with <strong>Wave 1: The Founding 1,000.</strong>'
+                '</p>'
+                '<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+                'We&rsquo;ll notify you the moment your wave unlocks. Until then, you can skip the queue and unlock paid tiers for free by inviting single friends who want a better dating standard.'
+                '</p>'
+            ),
+            "currency": "",
+        },
+        "wave_2": {
+            "subject": "You're in Wave 2: Welcome to Echo Early Access",
+            "heading": f"Welcome to Wave 2, {escape(first_name)}.",
+            "body_html": (
+                '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+                'Your spot in <strong>Wave 2 (Inner-Circle 5,000)</strong> on the Echo Early Access waitlist is confirmed.'
+                '</p>'
+                '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+                'While Wave 1 (The Founding 1,000) sets our initial foundation, Wave 2 expands local match density across Melbourne&mdash;still carefully paced so you never hit a ghost town or endless swipe fatigue like on Tinder, Hinge, or Bumble.'
+                '</p>'
+                '<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+                'We&rsquo;ll let you know as soon as Wave 2 opens for onboarding and ID verification. In the meantime, share your invite link to move up and unlock paid tiers for free.'
+                '</p>'
+            ),
+            "currency": " AUD",
+        },
+        "wave_3": {
+            "subject": "You're in Wave 3: Welcome to Echo Early Access",
+            "heading": f"Welcome to Wave 3, {escape(first_name)}.",
+            "body_html": (
+                '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+                'Your spot in <strong>Wave 3 (Metro 15,000)</strong> on the Echo Early Access waitlist is confirmed.'
+                '</p>'
+                '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+                'We roll out Echo in waves&mdash;starting with Wave 1 (Founding 1,000) and Wave 2 (Inner-Circle 5,000)&mdash;so every wave enters an active, ID-verified community built on Calculated Resonance rather than swipe-addiction mechanics.'
+                '</p>'
+                '<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+                'We&rsquo;ll notify you when Wave 3 opens its doors. Want earlier access and free upgrades? Invite single friends using your code below.'
+                '</p>'
+            ),
+            "currency": " AUD",
+        },
+    }
+    tpl = wave_copy.get(wave, wave_copy["wave_1"])
+    subject = tpl["subject"]
+    currency = tpl["currency"]
     html = (
         '<table role="presentation" width="100%" style="max-width:600px;margin:0 auto;background:#09090b;color:#f4f4f5;border-radius:12px;border:1px solid #27272a">'
         '<tr><td style="padding:32px 28px;font-family:Arial,sans-serif">'
         '<p style="margin:0 0 8px;font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:#00e5ff">ECHO BY PRIMAL ORIGINS</p>'
-        f'<h2 style="margin:0 0 16px;font-size:24px;color:#ffffff">Welcome to Wave 1, {escape(first_name)}.</h2>'
-        '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
-        'Your spot on the Echo Early Access waitlist is confirmed.'
-        '</p>'
-        '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
-        'Unlike Tinder, Hinge, and Bumble&mdash;which profit from endless swiping&mdash;Echo is built for genuine compatibility and 100% ID-verified accountability. '
-        'To keep local match quality high from day one, we are opening access in <strong>Rolling Waves</strong>, starting with <strong>Wave 1: The Founding 1,000.</strong>'
-        '</p>'
-        '<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#d4d4d8">'
-        'We&rsquo;ll notify you the moment your wave unlocks. Until then, you can skip the queue and unlock paid tiers for free by inviting single friends who want a better dating standard.'
-        '</p>'
+        f'<h2 style="margin:0 0 16px;font-size:24px;color:#ffffff">{tpl["heading"]}</h2>'
+        f'{tpl["body_html"]}'
         '<div style="background:#18181b;border:1px solid #27272a;border-radius:8px;padding:18px;margin:20px 0">'
         '<p style="margin:0 0 6px;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:#a1a1aa">YOUR PERSONAL REFERRAL CODE</p>'
         f'<p style="margin:0 0 16px;font-family:monospace;font-size:20px;font-weight:bold;letter-spacing:0.08em;color:#00e5ff">{escape(referral_code)}</p>'
         '<p style="margin:0 0 10px;font-size:13px;font-weight:bold;color:#ffffff">Unlock Paid Tiers Automatically (Once Your Friends Verify):</p>'
         '<ul style="margin:0 0 16px;padding-left:18px;font-size:13px;line-height:1.6;color:#d4d4d8">'
-        '<li style="margin-bottom:8px"><strong>5 Verified Referrals &rarr; Unlock Professional Tier</strong> (Worth $39.90/mo: unlimited high-resonance matches &amp; reports, priority visibility, 3 direct messages, 2 monthly boosts, and 3 relationship coaching requests)</li>'
-        '<li><strong>20 Verified Referrals &rarr; Unlock Elite Tier</strong> (Worth $69.90/mo: everything in Professional, 10 direct messages, weekly boosts, 5 relationship coaching requests, and access to quarterly curated events)</li>'
+        f'<li style="margin-bottom:8px"><strong>5 Verified Referrals &rarr; Unlock Professional Tier</strong> (Worth $39.90{currency}/mo: unlimited high-resonance matches &amp; reports, priority visibility, 3 direct messages, 2 monthly boosts, and 3 relationship coaching requests)</li>'
+        f'<li><strong>20 Verified Referrals &rarr; Unlock Elite Tier</strong> (Worth $69.90{currency}/mo: everything in Professional, 10 direct messages, weekly boosts, 5 relationship coaching requests, and access to quarterly curated events)</li>'
         '</ul>'
         f'<p style="margin:0 0 16px;font-size:13px;word-break:break-all"><a href="{escape(invite_link)}" style="color:#00e5ff;text-decoration:underline">{escape(invite_link)}</a></p>'
         f'<a href="{escape(invite_link)}" style="display:inline-block;background:#00e5ff;color:#000000;font-weight:bold;font-size:14px;padding:12px 22px;border-radius:6px;text-decoration:none">Share Your Invite Link</a>'
@@ -190,11 +249,11 @@ async def send_waitlist_welcome_email(doc: dict) -> tuple[bool, Optional[str]]:
             html=html,
         )
         if message_id:
-            logger.info(f"Waitlist welcome email sent to {doc['email']} (id={message_id})")
+            logger.info(f"Waitlist welcome email ({wave}) sent to {doc['email']} (id={message_id})")
             return True, message_id
         return False, None
     except Exception as e:
-        logger.error(f"Waitlist welcome email failed for {doc['email']}: {e}")
+        logger.error(f"Waitlist welcome email ({wave}) failed for {doc['email']}: {e}")
         return False, None
 
 
@@ -401,6 +460,7 @@ async def claim_spot(input: ClaimCreate, background_tasks: BackgroundTasks):
             email=existing["email"],
             referral_code=existing["referral_code"],
             referred_by=existing.get("referred_by"),
+            wave=existing.get("wave") or "wave_1",
             created_at=existing["created_at"],
             email_sent=email_sent,
         )
@@ -428,6 +488,14 @@ async def claim_spot(input: ClaimCreate, background_tasks: BackgroundTasks):
             except Exception:
                 break
 
+    wave = "wave_1"
+    if database is not None:
+        try:
+            total_signups = await database.beta_signups.count_documents({})
+            wave = determine_wave(total_signups)
+        except Exception as e:
+            logger.warning(f"Could not count existing signups for wave assignment: {e}")
+
     now = datetime.now(timezone.utc).isoformat()
     doc = {
         "id": secrets.token_hex(8),
@@ -435,6 +503,7 @@ async def claim_spot(input: ClaimCreate, background_tasks: BackgroundTasks):
         "email": input.email.lower(),
         "referral_code": code,
         "referred_by": referred_by,
+        "wave": wave,
         "referral_count": 0,
         "tier": "free",
         "milestones_sent": [],
@@ -484,6 +553,7 @@ async def claim_spot(input: ClaimCreate, background_tasks: BackgroundTasks):
         email=doc["email"],
         referral_code=doc["referral_code"],
         referred_by=doc["referred_by"],
+        wave=doc["wave"],
         created_at=doc["created_at"],
         email_sent=email_sent,
     )
@@ -559,6 +629,7 @@ async def contact(input: ContactCreate):
 async def send_test_emails(
     email: EmailStr = "teivian@gmail.com",
     name: str = "Teivian",
+    wave: str = "wave_1",
     x_admin_key: Optional[str] = Header(default=None),
 ):
     if not ADMIN_TEST_KEY or not x_admin_key or not secrets.compare_digest(x_admin_key, ADMIN_TEST_KEY):
@@ -568,12 +639,14 @@ async def send_test_emails(
         "name": name,
         "email": str(email),
         "referral_code": "ECHO-TEI-TEST01",
+        "wave": wave,
     }
     w_ok, w_id = await send_waitlist_welcome_email(test_doc)
     p_ok, p_id = await send_milestone_email(test_doc, "professional")
     e_ok, e_id = await send_milestone_email(test_doc, "elite")
     return {
         "to": str(email),
+        "wave": wave,
         "welcome": {"sent": w_ok, "id": w_id},
         "professional": {"sent": p_ok, "id": p_id},
         "elite": {"sent": e_ok, "id": e_id},
