@@ -2,6 +2,7 @@ from fastapi import FastAPI, APIRouter, HTTPException, BackgroundTasks
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import ReturnDocument
 import os
 import logging
 import secrets
@@ -149,21 +150,30 @@ async def send_waitlist_welcome_email(doc: dict) -> tuple[bool, Optional[str]]:
     first_name = (doc.get("name") or "there").split()[0]
     referral_code = doc["referral_code"]
     invite_link = f"{SITE_URL}/echo?ref={referral_code}#joinbeta"
-    subject = "You're on the Echo Early Access waitlist"
+    subject = "You're in Wave 1: Welcome to Echo Early Access"
     html = (
         '<table role="presentation" width="100%" style="max-width:600px;margin:0 auto;background:#09090b;color:#f4f4f5;border-radius:12px;border:1px solid #27272a">'
         '<tr><td style="padding:32px 28px;font-family:Arial,sans-serif">'
-        '<p style="margin:0 0 8px;font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:#00e5ff">Echo by Primal Origins</p>'
-        f'<h2 style="margin:0 0 16px;font-size:24px;color:#ffffff">Welcome to Early Access, {escape(first_name)}.</h2>'
+        '<p style="margin:0 0 8px;font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:#00e5ff">ECHO BY PRIMAL ORIGINS</p>'
+        f'<h2 style="margin:0 0 16px;font-size:24px;color:#ffffff">Welcome to Wave 1, {escape(first_name)}.</h2>'
+        '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+        'Your spot on the Echo Early Access waitlist is confirmed.'
+        '</p>'
+        '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+        'Unlike Tinder, Hinge, and Bumble&mdash;which profit from endless swiping&mdash;Echo is built for genuine compatibility and 100% ID-verified accountability. '
+        'To keep local match quality high from day one, we are opening access in <strong>Rolling Waves</strong>, starting with <strong>Wave 1: The Founding 1,000.</strong>'
+        '</p>'
         '<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#d4d4d8">'
-        'Your spot on the Echo waitlist is confirmed. We\'ll notify you as soon as your cohort opens.'
+        'We&rsquo;ll notify you the moment your wave unlocks. Until then, you can skip the queue and unlock paid tiers for free by inviting single friends who want a better dating standard.'
         '</p>'
         '<div style="background:#18181b;border:1px solid #27272a;border-radius:8px;padding:18px;margin:20px 0">'
-        '<p style="margin:0 0 6px;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:#a1a1aa">Your Personal Referral Code</p>'
-        f'<p style="margin:0 0 14px;font-family:monospace;font-size:20px;font-weight:bold;letter-spacing:0.08em;color:#00e5ff">{escape(referral_code)}</p>'
-        '<p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#a1a1aa">'
-        'Share your personal invite link to move up the waitlist and unlock founder perks:'
-        '</p>'
+        '<p style="margin:0 0 6px;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:#a1a1aa">YOUR PERSONAL REFERRAL CODE</p>'
+        f'<p style="margin:0 0 16px;font-family:monospace;font-size:20px;font-weight:bold;letter-spacing:0.08em;color:#00e5ff">{escape(referral_code)}</p>'
+        '<p style="margin:0 0 10px;font-size:13px;font-weight:bold;color:#ffffff">Unlock Paid Tiers Automatically (Once Your Friends Verify):</p>'
+        '<ul style="margin:0 0 16px;padding-left:18px;font-size:13px;line-height:1.6;color:#d4d4d8">'
+        '<li style="margin-bottom:8px"><strong>5 Verified Referrals &rarr; Unlock Professional Tier</strong> (Worth $39.90/mo: unlimited high-resonance matches &amp; reports, priority visibility, 3 direct messages, 2 monthly boosts, and 3 relationship coaching requests)</li>'
+        '<li><strong>20 Verified Referrals &rarr; Unlock Elite Tier</strong> (Worth $69.90/mo: everything in Professional, 10 direct messages, weekly boosts, 5 relationship coaching requests, and access to quarterly curated events)</li>'
+        '</ul>'
         f'<p style="margin:0 0 16px;font-size:13px;word-break:break-all"><a href="{escape(invite_link)}" style="color:#00e5ff;text-decoration:underline">{escape(invite_link)}</a></p>'
         f'<a href="{escape(invite_link)}" style="display:inline-block;background:#00e5ff;color:#000000;font-weight:bold;font-size:14px;padding:12px 22px;border-radius:6px;text-decoration:none">Share Your Invite Link</a>'
         '</div>'
@@ -185,6 +195,135 @@ async def send_waitlist_welcome_email(doc: dict) -> tuple[bool, Optional[str]]:
     except Exception as e:
         logger.error(f"Waitlist welcome email failed for {doc['email']}: {e}")
         return False, None
+
+
+async def send_milestone_email(doc: dict, tier: str) -> tuple[bool, Optional[str]]:
+    first_name = (doc.get("name") or "there").split()[0]
+    referral_code = doc["referral_code"]
+    invite_link = f"{SITE_URL}/echo?ref={referral_code}#joinbeta"
+
+    if tier == "elite":
+        subject = "Top tier unlocked: Welcome to Echo Elite"
+        heading = f"You made it to the top, {escape(first_name)}."
+        intro_html = (
+            '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+            'Twenty people have joined Echo through your invite link, unlocking our highest membership tier&mdash;'
+            '<strong>Echo Elite</strong> (worth $69.90 AUD/mo)&mdash;at zero cost.'
+            '</p>'
+            '<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+            'Thank you for helping build a high-accountability dating community in Melbourne. '
+            'Your <strong>Elite</strong> status is locked to this email address and will activate automatically when your wave opens and you verify your profile.'
+            '</p>'
+        )
+        card_title = "UNLOCKED TIER: Tier 3: Elite"
+        perks_heading = "YOUR FULL ELITE ACCESS INCLUDES:"
+        perks = [
+            "Everything in Premium and Professional (unlimited discovery, instant matches, &gt;70% high-resonance breakdowns, unlimited Resonance Reports, and priority placement)",
+            "10 direct messages before a mutual match",
+            "4 x 30-minute visibility boosts (weekly peaks)",
+            "5 real-time human relationship coaching requests per month",
+            "Access to 1 curated virtual or in-person dating event per quarter",
+        ]
+        next_goal_html = ""
+        cta_label = "Keep Sharing Your Link"
+    else:
+        subject = "You've unlocked Echo Professional (5 Referrals Complete)"
+        heading = f"You're in, {escape(first_name)}. Welcome to Professional."
+        intro_html = (
+            '<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+            'Five people have joined Echo using your invite link, which means you have officially unlocked the '
+            '<strong>Professional</strong> tier (worth $39.90 AUD/mo) for free.'
+            '</p>'
+            '<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#d4d4d8">'
+            'Your upgraded status is linked to this email address and will activate automatically once your wave opens and you complete ID verification inside the app.'
+            '</p>'
+        )
+        card_title = "UNLOCKED TIER: Tier 2: Professional"
+        perks_heading = "WHAT YOU GET:"
+        perks = [
+            "Unlimited daily discovery and instant match visibility",
+            "Access to high-resonance matches (&gt;70%) with colour-coded compatibility tiers (Bronze, Silver, Gold)",
+            "Unlimited Resonance Reports &amp; advanced lifestyle/values filters",
+            "Priority placement in high-resonance stacks",
+            "3 direct messages before a mutual match",
+            "2 x 30-minute visibility boosts per month",
+            "3 real-time human relationship coaching requests per month",
+        ]
+        next_goal_html = (
+            '<p style="margin:14px 0 6px;font-size:12px;font-weight:bold;letter-spacing:0.1em;text-transform:uppercase;color:#00e5ff">NEXT GOAL &mdash; 20 REFERRALS (ELITE TIER):</p>'
+            '<p style="margin:0 0 16px;font-size:13px;line-height:1.5;color:#d4d4d8">'
+            'Share your link with 15 more friends to unlock <strong>Elite</strong> (worth $69.90 AUD/mo), including 10 direct messages, weekly boosts, 5 coaching requests, and quarterly curated events.'
+            '</p>'
+        )
+        cta_label = "Share Your Invite Link"
+
+    perks_li = "".join(f'<li style="margin-bottom:6px">{p}</li>' for p in perks)
+    html = (
+        '<table role="presentation" width="100%" style="max-width:600px;margin:0 auto;background:#09090b;color:#f4f4f5;border-radius:12px;border:1px solid #27272a">'
+        '<tr><td style="padding:32px 28px;font-family:Arial,sans-serif">'
+        '<p style="margin:0 0 8px;font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:#00e5ff">ECHO BY PRIMAL ORIGINS</p>'
+        f'<h2 style="margin:0 0 16px;font-size:24px;color:#ffffff">{heading}</h2>'
+        f'{intro_html}'
+        '<div style="background:#18181b;border:1px solid #27272a;border-radius:8px;padding:18px;margin:20px 0">'
+        f'<p style="margin:0 0 10px;font-size:12px;font-weight:bold;letter-spacing:0.12em;text-transform:uppercase;color:#00e5ff">{card_title}</p>'
+        f'<p style="margin:0 0 8px;font-size:12px;font-weight:bold;letter-spacing:0.08em;text-transform:uppercase;color:#a1a1aa">{perks_heading}</p>'
+        f'<ul style="margin:0 0 14px;padding-left:18px;font-size:13px;line-height:1.6;color:#d4d4d8">{perks_li}</ul>'
+        f'{next_goal_html}'
+        '<p style="margin:0 0 6px;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:#a1a1aa">YOUR PERSONAL REFERRAL CODE</p>'
+        f'<p style="margin:0 0 14px;font-family:monospace;font-size:18px;font-weight:bold;letter-spacing:0.08em;color:#00e5ff">{escape(referral_code)}</p>'
+        f'<p style="margin:0 0 16px;font-size:13px;word-break:break-all"><a href="{escape(invite_link)}" style="color:#00e5ff;text-decoration:underline">{escape(invite_link)}</a></p>'
+        f'<a href="{escape(invite_link)}" style="display:inline-block;background:#00e5ff;color:#000000;font-weight:bold;font-size:14px;padding:12px 22px;border-radius:6px;text-decoration:none">{cta_label}</a>'
+        '</div>'
+        '<p style="margin:24px 0 0;font-size:12px;line-height:1.5;color:#71717a">'
+        'Sent by Primal Origins. We never ask for your password or card details by email.'
+        '</p>'
+        '</td></tr></table>'
+    )
+    try:
+        message_id = await send_email(to=doc["email"], subject=subject, html=html)
+        if message_id:
+            logger.info(f"Milestone ({tier}) email sent to {doc['email']} (id={message_id})")
+            return True, message_id
+        return False, None
+    except Exception as e:
+        logger.error(f"Milestone ({tier}) email failed for {doc['email']}: {e}")
+        return False, None
+
+
+async def process_referral_milestone(database, referred_by_code: str):
+    if database is None or not referred_by_code:
+        return
+    try:
+        referrer = await database.beta_signups.find_one_and_update(
+            {"referral_code": referred_by_code},
+            {"$inc": {"referral_count": 1}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if not referrer:
+            return
+
+        count = int(referrer.get("referral_count") or 0)
+        sent = referrer.get("milestones_sent") or []
+
+        if count >= 5 and 5 not in sent:
+            updated = await database.beta_signups.find_one_and_update(
+                {"_id": referrer["_id"], "milestones_sent": {"$ne": 5}},
+                {"$set": {"tier": "professional"}, "$addToSet": {"milestones_sent": 5}},
+                return_document=ReturnDocument.AFTER,
+            )
+            if updated:
+                await send_milestone_email(updated, "professional")
+
+        if count >= 20 and 20 not in sent:
+            updated = await database.beta_signups.find_one_and_update(
+                {"_id": referrer["_id"], "milestones_sent": {"$ne": 20}},
+                {"$set": {"tier": "elite"}, "$addToSet": {"milestones_sent": 20}},
+                return_document=ReturnDocument.AFTER,
+            )
+            if updated:
+                await send_milestone_email(updated, "elite")
+    except Exception as e:
+        logger.error(f"Referral milestone processing failed for code {referred_by_code}: {e}")
 
 
 async def notify_team_waitlist_signup(doc: dict, msg_id: Optional[str] = None):
@@ -295,6 +434,9 @@ async def claim_spot(input: ClaimCreate, background_tasks: BackgroundTasks):
         "email": input.email.lower(),
         "referral_code": code,
         "referred_by": referred_by,
+        "referral_count": 0,
+        "tier": "free",
+        "milestones_sent": [],
         "created_at": now,
         "welcome_email_sent": False,
         "welcome_email_id": None,
@@ -317,6 +459,10 @@ async def claim_spot(input: ClaimCreate, background_tasks: BackgroundTasks):
             )
         except Exception as e:
             logger.warning(f"Failed to update welcome_email_sent in MongoDB: {e}")
+
+    # Atomically increment referrer count and trigger 5/20 milestone emails if reached
+    if referred_by and database is not None:
+        background_tasks.add_task(process_referral_milestone, database, referred_by)
 
     # Run team notification (once welcome email is sent) & Google Sheet backup in the background
     if email_sent and WAITLIST_NOTIFY_EMAIL:
@@ -417,6 +563,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.on_event("startup")
+async def ensure_indexes():
+    database = get_db()
+    if database is None:
+        return
+    try:
+        await database.beta_signups.create_index("email", unique=True)
+        await database.beta_signups.create_index("referral_code", unique=True)
+        logger.info("MongoDB indexes ensured on beta_signups.")
+    except Exception as e:
+        logger.warning(f"Could not ensure MongoDB indexes on startup: {e}")
 
 
 @app.on_event("shutdown")
